@@ -2,7 +2,7 @@
 
 # wfp-lock [![Windows build](https://github.com/fmuecke/wfp-lock/actions/workflows/build.yml/badge.svg)](https://github.com/fmuecke/wfp-lock/actions/workflows/build.yml)
 
-`wfp-lock.exe` is a small, elevated tool that restricts one Windows account's
+`wfp-lock.exe` is a small tool that restricts one Windows account's
 outbound network traffic. For that account it creates, verifies, or removes a
 persistent WFP policy that:
 
@@ -13,8 +13,7 @@ persistent WFP policy that:
 
 It does not read configuration files, install a proxy, download software, or
 resolve hostnames. It protects its WFP provider, sublayer, and filters from
-modification by every managed account, and gives each managed account read-only
-access to its own policy status.
+modification by standard users and makes policy status readable to all users.
 
 `wfp-lock` is configured independently of other tools. In Agent Sandbox,
 `agent-win-sandbox` orchestrates it together with the `network-sandbox` proxy:
@@ -24,8 +23,10 @@ proxy's loopback endpoints.
 ## Commands
 
 `apply`, `allow`, `revoke`, and `remove` require an elevated Administrator
-session. A managed, non-administrator account may run `verify` and `list` only
-for itself. An administrator may inspect any managed account.
+session. Any user can run `verify` and `list` against a policy provisioned by
+this version. Running a newer executable alone leaves the installed WFP
+permissions unchanged. When upgrading, update the copy used by any startup
+`verify` checks, then run elevated `apply` with the account's existing allow set.
 
 ```text
 wfp-lock apply  --user <account> [--allow <endpoints>]
@@ -54,8 +55,8 @@ a policy that lacks the endpoints set by `apply`. Revoking an endpoint that is
 not installed changes nothing.
 
 `remove` deletes only this tool's filters for the selected account. `list`
-prints those filters, including any left from a different allow set. Without
-`--user`, `list` uses the current process account.
+prints readable filters for that account, including any left from a different
+allow set. Without `--user`, `list` uses the current process account.
 
 A direct endpoint bypasses any proxy, and it is tied to its IP address: if the
 service moves, reapply the policy. If the address is shared, for example by a
@@ -63,10 +64,11 @@ load balancer, the entry reaches every service there on that port. Windows
 Firewall and other WFP providers can still block traffic that this policy
 permits.
 
-The status ACL grants the managed account WFP read access and `READ_CONTROL`
-only. It grants no filter deletion, policy mutation, ownership, or DACL-change
-rights. A narrowly scoped filter-container enumeration ACE is also needed by
-the WFP API; enumeration returns only filters that the caller can read.
+The provider, sublayer, and filters grant Everyone WFP read access and
+`READ_CONTROL`. This makes account SIDs and allowed endpoints visible to local
+users. `apply` also installs a persistent, non-inheriting enumeration grant on
+the WFP filter container so `list` works after the last policy is removed. WFP
+enumeration still checks read access on each filter.
 
 The WFP `ALE_USER_ID` condition necessarily contains a security descriptor for
 the selected account SID; that is the Windows API representation of a
@@ -145,11 +147,9 @@ disposable accounts. It proves the target account can use the allowed IPv4 and
 IPv6 loopback TCP port and an allowed direct endpoint on a non-loopback
 address. It cannot use a different loopback port, another port on the direct
 endpoint's address, or UDP to either, while the second account can still reach
-the non-loopback TCP and UDP listeners. It also verifies that the target can
-list and verify its own installed policy without elevation, while the other
-standard account cannot inspect it. It also attempts to weaken the provider
-DACL through the target account's direct WFP API call and requires access to be
-denied.
+the non-loopback TCP and UDP listeners. Both accounts list and verify the
+target's policy without elevation. Direct WFP attempts to change the provider
+DACL must fail for both accounts.
 
 The runner downloads the reusable
 [`WindowsSandboxTest`](https://gist.github.com/fmuecke/2a53528dba05cd208c2cfbef2c547e2a)

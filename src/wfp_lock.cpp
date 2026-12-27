@@ -555,31 +555,6 @@ Result<std::vector<std::byte>> current_user_sid()
     return sid;
 }
 
-Result<void> require_self_or_elevation(PSID target_sid)
-{
-    auto elevated = is_elevated();
-    if (!elevated)
-    {
-        return std::unexpected(elevated.error());
-    }
-    if (*elevated)
-    {
-        return {};
-    }
-    auto caller_sid = current_user_sid();
-    if (!caller_sid)
-    {
-        return std::unexpected(caller_sid.error());
-    }
-    if (!EqualSid(caller_sid->data(), target_sid))
-    {
-        return std::unexpected(error(ExitCode::precondition,
-            ERROR_ACCESS_DENIED,
-            L"A non-administrator may inspect only its own wfp-lock policy"));
-    }
-    return {};
-}
-
 Result<std::wstring> sid_string(PSID sid)
 {
     LPWSTR text {};
@@ -590,6 +565,30 @@ Result<std::wstring> sid_string(PSID sid)
     }
     LocalMemory memory(text, LocalFree);
     return std::wstring(text);
+}
+
+Result<std::wstring> account_display_name(PSID sid)
+{
+    DWORD name_size {};
+    DWORD domain_size {};
+    SID_NAME_USE use {};
+    LookupAccountSidW(nullptr, sid, nullptr, &name_size, nullptr, &domain_size, &use);
+    if (GetLastError() != ERROR_INSUFFICIENT_BUFFER || name_size == 0)
+    {
+        return sid_string(sid);
+    }
+    std::wstring name(name_size, L'\0');
+    std::wstring domain(domain_size, L'\0');
+    if (!LookupAccountSidW(
+            nullptr, sid, name.data(), &name_size, domain.data(), &domain_size, &use))
+    {
+        return sid_string(sid);
+    }
+    if (domain.c_str()[0] == L'\0')
+    {
+        return std::wstring(name.c_str());
+    }
+    return std::wstring(domain.c_str()) + L'\\' + name.c_str();
 }
 
 Result<std::vector<std::byte>> user_condition_descriptor(PSID sid)
@@ -617,17 +616,22 @@ Result<std::vector<std::byte>> user_condition_descriptor(PSID sid)
     return result;
 }
 
-Result<std::vector<std::byte>> wfp_object_descriptor(std::span<PSID const> read_users)
+Result<std::vector<std::byte>> wfp_object_descriptor(PSID legacy_reader = nullptr)
 {
     std::wstring sddl(detail::administrative_wfp_object_dacl_sddl);
-    for (PSID user : read_users)
+    if (legacy_reader)
     {
-        auto text = sid_string(user);
+        auto text = sid_string(legacy_reader);
         if (!text)
         {
             return std::unexpected(text.error());
         }
         sddl += L"(A;;GR;;;" + *text + L")";
+    }
+    else
+    {
+        static_assert((FWPM_ACTRL_READ | READ_CONTROL) == 0x20080);
+        sddl += L"(A;;0x20080;;;WD)";
     }
     PSECURITY_DESCRIPTOR descriptor {};
     if (!ConvertStringSecurityDescriptorToSecurityDescriptorW(
@@ -817,7 +821,8 @@ bool has_safe_shared_object_access(PSECURITY_DESCRIPTOR descriptor, PSID require
     return valid && system_found && administrators_found && reader_found;
 }
 
-Result<void> verify_provider_access(HANDLE engine, PSID required_reader)
+Result<void> verify_provider_access(
+    HANDLE engine, PSECURITY_DESCRIPTOR expected, PSID legacy_reader)
 {
     PSECURITY_DESCRIPTOR actual {};
     const DWORD code = FwpmProviderGetSecurityInfoByKey0(engine,
@@ -833,7 +838,8 @@ Result<void> verify_provider_access(HANDLE engine, PSID required_reader)
         return std::unexpected(
             win32_error(ExitCode::verification, code, L"Read wfp-lock provider access control"));
     }
-    const bool matches = has_safe_shared_object_access(actual, required_reader);
+    const bool matches = detail::same_wfp_object_access_control_descriptor(actual, expected) ||
+                         has_safe_shared_object_access(actual, legacy_reader);
     const std::wstring actual_sddl = matches ? L"" : descriptor_dacl_sddl(actual);
     FwpmFreeMemory0(reinterpret_cast<void**>(&actual));
     if (!matches)
@@ -845,7 +851,8 @@ Result<void> verify_provider_access(HANDLE engine, PSID required_reader)
     return {};
 }
 
-Result<void> verify_sublayer_access(HANDLE engine, PSID required_reader)
+Result<void> verify_sublayer_access(
+    HANDLE engine, PSECURITY_DESCRIPTOR expected, PSID legacy_reader)
 {
     PSECURITY_DESCRIPTOR actual {};
     const DWORD code = FwpmSubLayerGetSecurityInfoByKey0(engine,
@@ -861,7 +868,8 @@ Result<void> verify_sublayer_access(HANDLE engine, PSID required_reader)
         return std::unexpected(
             win32_error(ExitCode::verification, code, L"Read wfp-lock sublayer access control"));
     }
-    const bool matches = has_safe_shared_object_access(actual, required_reader);
+    const bool matches = detail::same_wfp_object_access_control_descriptor(actual, expected) ||
+                         has_safe_shared_object_access(actual, legacy_reader);
     FwpmFreeMemory0(reinterpret_cast<void**>(&actual));
     if (!matches)
     {
@@ -873,7 +881,7 @@ Result<void> verify_sublayer_access(HANDLE engine, PSID required_reader)
 }
 
 Result<void> verify_filter_access(
-    HANDLE engine, const GUID& key, const std::vector<std::byte>& expected)
+    HANDLE engine, const GUID& key, PSECURITY_DESCRIPTOR expected, PSECURITY_DESCRIPTOR legacy)
 {
     PSECURITY_DESCRIPTOR actual {};
     const DWORD code = FwpmFilterGetSecurityInfoByKey0(
@@ -883,8 +891,8 @@ Result<void> verify_filter_access(
         return std::unexpected(
             win32_error(ExitCode::verification, code, L"Read wfp-lock filter access control"));
     }
-    const bool matches = detail::same_wfp_object_access_control_descriptor(
-        actual, reinterpret_cast<PSECURITY_DESCRIPTOR>(const_cast<std::byte*>(expected.data())));
+    const bool matches = detail::same_wfp_object_access_control_descriptor(actual, expected) ||
+                         detail::same_wfp_object_access_control_descriptor(actual, legacy);
     FwpmFreeMemory0(reinterpret_cast<void**>(&actual));
     if (!matches)
     {
@@ -972,95 +980,6 @@ Result<void> enumerate_filters(
     return {};
 }
 
-Result<std::vector<std::vector<std::byte>>> managed_policy_user_sids(HANDLE engine)
-{
-    std::vector<std::vector<std::byte>> users;
-    auto enumerated = enumerate_filters(engine,
-        [&](const FWPM_FILTER0& filter) -> Result<void>
-        {
-            if (!filter.providerKey || !IsEqualGUID(*filter.providerKey, provider_key) ||
-                !IsEqualGUID(filter.subLayerKey, sublayer_key) || !filter.providerData.data ||
-                filter.providerData.size < policy_tag.size() ||
-                std::memcmp(filter.providerData.data, policy_tag.data(), policy_tag.size()) != 0)
-            {
-                return {};
-            }
-            const auto* sid = filter.providerData.data + policy_tag.size();
-            const PSID policy_sid = const_cast<void*>(static_cast<const void*>(sid));
-            const std::size_t sid_capacity = filter.providerData.size - policy_tag.size();
-            if (sid_capacity < SECURITY_SID_SIZE(0) ||
-                sid_capacity <
-                    SECURITY_SID_SIZE(static_cast<const SID*>(policy_sid)->SubAuthorityCount) ||
-                !IsValidSid(policy_sid))
-            {
-                return std::unexpected(error(ExitCode::wfp,
-                    ERROR_INVALID_DATA,
-                    L"wfp-lock filter contains an invalid managed-account SID"));
-            }
-            const DWORD sid_size = GetLengthSid(policy_sid);
-            if (filter.providerData.size != policy_tag.size() + sid_size &&
-                filter.providerData.size != policy_tag.size() + sid_size + legacy_port_suffix)
-            {
-                return std::unexpected(error(ExitCode::wfp,
-                    ERROR_INVALID_DATA,
-                    L"wfp-lock filter contains malformed policy identity data"));
-            }
-            const auto already_present = std::any_of(users.begin(),
-                users.end(),
-                [&](const std::vector<std::byte>& existing)
-                {
-                    return existing.size() == sid_size &&
-                           EqualSid(const_cast<void*>(static_cast<const void*>(existing.data())),
-                               policy_sid);
-                });
-            if (!already_present)
-            {
-                std::vector<std::byte> copy(sid_size);
-                std::memcpy(copy.data(), sid, sid_size);
-                users.push_back(std::move(copy));
-            }
-            return {};
-        });
-    if (!enumerated)
-    {
-        return std::unexpected(enumerated.error());
-    }
-    return users;
-}
-
-Result<std::vector<std::byte>> infrastructure_descriptor(
-    HANDLE engine, PSID additional_user = nullptr)
-{
-    auto users = managed_policy_user_sids(engine);
-    if (!users)
-    {
-        return std::unexpected(users.error());
-    }
-    const auto present =
-        additional_user &&
-        std::any_of(users->begin(),
-            users->end(),
-            [&](const std::vector<std::byte>& existing)
-            {
-                return EqualSid(
-                    const_cast<void*>(static_cast<const void*>(existing.data())), additional_user);
-            });
-    if (additional_user && !present)
-    {
-        const DWORD size = GetLengthSid(additional_user);
-        std::vector<std::byte> copy(size);
-        std::memcpy(copy.data(), additional_user, size);
-        users->push_back(std::move(copy));
-    }
-    std::vector<PSID> identities;
-    identities.reserve(users->size());
-    for (const auto& user : *users)
-    {
-        identities.push_back(const_cast<void*>(static_cast<const void*>(user.data())));
-    }
-    return wfp_object_descriptor(identities);
-}
-
 bool has_explicit_access_ace(PACL dacl, PSID sid, DWORD mask)
 {
     for (DWORD index = 0; index < dacl->AceCount; ++index)
@@ -1084,8 +1003,14 @@ bool has_explicit_access_ace(PACL dacl, PSID sid, DWORD mask)
     return false;
 }
 
-Result<void> grant_filter_enumeration(HANDLE engine, PSID user)
+Result<void> grant_filter_enumeration(HANDLE engine)
 {
+    alignas(SID) std::byte everyone[SECURITY_MAX_SID_SIZE] {};
+    DWORD sid_size = sizeof(everyone);
+    if (!CreateWellKnownSid(WinWorldSid, nullptr, everyone, &sid_size))
+    {
+        return std::unexpected(win32_error(ExitCode::wfp, GetLastError(), L"Create Everyone SID"));
+    }
     PSECURITY_DESCRIPTOR descriptor {};
     const DWORD read = FwpmFilterGetSecurityInfoByKey0(engine,
         nullptr,
@@ -1110,12 +1035,12 @@ Result<void> grant_filter_enumeration(HANDLE engine, PSID user)
         return std::unexpected(
             error(ExitCode::wfp, ERROR_INVALID_DATA, L"WFP filter container has no DACL"));
     }
-    if (has_explicit_access_ace(existing, user, FWPM_ACTRL_ENUM))
+    if (has_explicit_access_ace(existing, everyone, FWPM_ACTRL_ENUM))
     {
         FwpmFreeMemory0(reinterpret_cast<void**>(&descriptor));
         return {};
     }
-    const DWORD addition = sizeof(ACCESS_ALLOWED_ACE) - sizeof(DWORD) + GetLengthSid(user);
+    const DWORD addition = sizeof(ACCESS_ALLOWED_ACE) - sizeof(DWORD) + sid_size;
     std::vector<std::byte> storage(existing->AclSize + addition);
     auto* replacement = reinterpret_cast<PACL>(storage.data());
     if (!InitializeAcl(replacement, static_cast<DWORD>(storage.size()), existing->AclRevision))
@@ -1140,7 +1065,7 @@ Result<void> grant_filter_enumeration(HANDLE engine, PSID user)
                 win32_error(ExitCode::wfp, code, L"Copy WFP filter-container access control"));
         }
     }
-    if (!AddAccessAllowedAceEx(replacement, replacement->AclRevision, 0, FWPM_ACTRL_ENUM, user))
+    if (!AddAccessAllowedAceEx(replacement, replacement->AclRevision, 0, FWPM_ACTRL_ENUM, everyone))
     {
         const DWORD code = GetLastError();
         FwpmFreeMemory0(reinterpret_cast<void**>(&descriptor));
@@ -1156,8 +1081,13 @@ Result<void> grant_filter_enumeration(HANDLE engine, PSID user)
     return {};
 }
 
-Result<void> remove_filter_enumeration(HANDLE engine, PSID user)
+Result<void> remove_legacy_filter_enumeration(HANDLE engine, PSID user)
 {
+    // The Everyone ACE is shared by all policies and remains after removal.
+    if (IsWellKnownSid(user, WinWorldSid))
+    {
+        return {};
+    }
     PSECURITY_DESCRIPTOR descriptor {};
     const DWORD read = FwpmFilterGetSecurityInfoByKey0(engine,
         nullptr,
@@ -1578,7 +1508,7 @@ Result<void> clear_user_policy(PSID sid)
     }
     if (*retained)
     {
-        auto descriptor = infrastructure_descriptor(engine->value);
+        auto descriptor = wfp_object_descriptor();
         if (!descriptor)
         {
             return std::unexpected(descriptor.error());
@@ -1589,7 +1519,7 @@ Result<void> clear_user_policy(PSID sid)
             return std::unexpected(refreshed.error());
         }
     }
-    auto enumeration = remove_filter_enumeration(engine->value, sid);
+    auto enumeration = remove_legacy_filter_enumeration(engine->value, sid);
     if (!enumeration)
     {
         return std::unexpected(enumeration.error());
@@ -1697,18 +1627,24 @@ Result<void> verify_policy(PSID sid, std::span<const detail::Endpoint> allowed)
     {
         return std::unexpected(user_sd.error());
     }
-    const std::array<PSID, 1> read_users {sid};
-    auto filter_sd = wfp_object_descriptor(read_users);
-    if (!filter_sd)
+    auto object_sd = wfp_object_descriptor();
+    if (!object_sd)
     {
-        return std::unexpected(filter_sd.error());
+        return std::unexpected(object_sd.error());
     }
-    auto provider_access = verify_provider_access(engine->value, sid);
+    auto legacy_sd = wfp_object_descriptor(sid);
+    if (!legacy_sd)
+    {
+        return std::unexpected(legacy_sd.error());
+    }
+    const auto descriptor = static_cast<PSECURITY_DESCRIPTOR>(object_sd->data());
+    const auto legacy_descriptor = static_cast<PSECURITY_DESCRIPTOR>(legacy_sd->data());
+    auto provider_access = verify_provider_access(engine->value, descriptor, sid);
     if (!provider_access)
     {
         return std::unexpected(provider_access.error());
     }
-    auto sublayer_access = verify_sublayer_access(engine->value, sid);
+    auto sublayer_access = verify_sublayer_access(engine->value, descriptor, sid);
     if (!sublayer_access)
     {
         return std::unexpected(sublayer_access.error());
@@ -1729,8 +1665,8 @@ Result<void> verify_policy(PSID sid, std::span<const detail::Endpoint> allowed)
             {
                 if (!matched[index] && matches_rule(filter, expected[index], identity, *user_sd))
                 {
-                    auto filter_access =
-                        verify_filter_access(engine->value, filter.filterKey, *filter_sd);
+                    auto filter_access = verify_filter_access(
+                        engine->value, filter.filterKey, descriptor, legacy_descriptor);
                     if (!filter_access)
                     {
                         return std::unexpected(filter_access.error());
@@ -1770,18 +1706,12 @@ Result<void> apply_policy(PSID sid, std::span<const detail::Endpoint> allowed)
     {
         return std::unexpected(user_sd.error());
     }
-    auto infrastructure_sd = infrastructure_descriptor(engine->value, sid);
-    if (!infrastructure_sd)
+    auto object_sd = wfp_object_descriptor();
+    if (!object_sd)
     {
-        return std::unexpected(infrastructure_sd.error());
+        return std::unexpected(object_sd.error());
     }
-    const std::array<PSID, 1> read_users {sid};
-    auto filter_sd = wfp_object_descriptor(read_users);
-    if (!filter_sd)
-    {
-        return std::unexpected(filter_sd.error());
-    }
-    auto infrastructure = ensure_infrastructure(engine->value, *infrastructure_sd);
+    auto infrastructure = ensure_infrastructure(engine->value, *object_sd);
     if (!infrastructure)
     {
         return std::unexpected(infrastructure.error());
@@ -1816,7 +1746,7 @@ Result<void> apply_policy(PSID sid, std::span<const detail::Endpoint> allowed)
             rule,
             user_blob,
             identity,
-            static_cast<PSECURITY_DESCRIPTOR>(filter_sd->data()));
+            static_cast<PSECURITY_DESCRIPTOR>(object_sd->data()));
         if (!added)
         {
             abort();
@@ -1830,7 +1760,7 @@ Result<void> apply_policy(PSID sid, std::span<const detail::Endpoint> allowed)
         return std::unexpected(win32_error(ExitCode::wfp, commit, L"Commit wfp-lock transaction"));
     }
     active = false;
-    auto enumeration = grant_filter_enumeration(engine->value, sid);
+    auto enumeration = grant_filter_enumeration(engine->value);
     if (!enumeration)
     {
         return std::unexpected(enumeration.error());
@@ -1915,11 +1845,6 @@ Result<void> verify_command(std::wstring_view user, std::span<const detail::Endp
     if (!sid)
     {
         return std::unexpected(sid.error());
-    }
-    auto authorized = require_self_or_elevation(sid->data());
-    if (!authorized)
-    {
-        return std::unexpected(authorized.error());
     }
     return verify_policy(sid->data(), allowed);
 }
@@ -2124,12 +2049,7 @@ Result<void> list_command(std::wstring_view user)
     {
         return std::unexpected(sid.error());
     }
-    auto authorized = require_self_or_elevation(sid->data());
-    if (!authorized)
-    {
-        return std::unexpected(authorized.error());
-    }
-    auto text = sid_string(sid->data());
+    auto text = account_display_name(sid->data());
     if (!text)
     {
         return std::unexpected(text.error());
@@ -2168,11 +2088,18 @@ Result<void> list_command(std::wstring_view user)
         });
     if (!enumerated)
     {
-        return std::unexpected(enumerated.error());
+        auto failure = std::move(enumerated.error());
+        if (failure.native_code == ERROR_ACCESS_DENIED)
+        {
+            failure.message +=
+                L"\nAn elevated apply with this version provisions standard-user enumeration. "
+                L"Use the policy's existing allow set when upgrading.";
+        }
+        return std::unexpected(std::move(failure));
     }
     if (count == 0)
     {
-        std::wcout << L"(none)\n";
+        std::wcout << L"(no readable filters)\n";
     }
     return {};
 }
@@ -2273,7 +2200,7 @@ void print_usage()
                << L"\n<endpoints> is a comma-separated list of <ipv4>:<port> or [<ipv6>]:<port>.\n"
                << L"A policy holds at most 32 endpoints. IPv4 also permits its ::ffff: form.\n"
                << L"\napply, allow, revoke, and remove require an elevated Administrator session."
-                  L"\nA managed standard account may list or verify only its own policy.\n"
+                  L"\nAny user can list or verify a policy provisioned for read access.\n"
                << std::endl;
 }
 

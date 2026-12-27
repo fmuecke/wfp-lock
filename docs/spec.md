@@ -74,12 +74,11 @@ Every filter carries an `FWPM_CONDITION_ALE_USER_ID` condition for the target
 SID. Windows represents that condition as a security descriptor; the tool
 creates and verifies it only to bind the filter to the account. Separately, the
 provider, sublayer, and each filter get a protected DACL that grants full
-control only to `SYSTEM` and built-in Administrators. Each managed account gets
-read-only WFP access (including `READ_CONTROL`) to the shared objects and its
-own filters, so it can `list` and `verify` its own policy. The filter container
-grants it only the enumeration right needed to list the filters it can read. It
-gets no write, delete, ownership, or DACL-change right. The tool does not
-inspect directory or configuration-file ACLs.
+control only to `SYSTEM` and built-in Administrators. Everyone receives
+`FWPM_ACTRL_READ` and `READ_CONTROL` on those objects. The filter container
+gets a persistent, non-inheriting `FWPM_ACTRL_ENUM` grant for Everyone.
+Enumeration only returns filters the caller can read. The tool does not inspect
+directory or configuration-file ACLs.
 
 ## Boundaries
 
@@ -121,8 +120,7 @@ block filter at `FWPM_LAYER_RPC_UM` on the resolver interface does not close
 this path. Restricting it is a host-wide deployment concern outside this
 tool's contract; see issue #1.
 
-`apply`, `allow`, `revoke`, and `remove` always require elevation. A
-non-elevated caller of `verify` or `list` must be the target account;
-administrators may inspect any account. This identity check narrows the CLI
-surface, while the WFP ACLs remain the enforcement boundary for direct WFP API
-callers.
+`apply`, `allow`, `revoke`, and `remove` always require elevation. `verify`
+and `list` use the caller's WFP read access for the selected account's policy.
+Elevated `apply` with the existing allow set updates a policy installed by
+an older version to use the current read permissions.

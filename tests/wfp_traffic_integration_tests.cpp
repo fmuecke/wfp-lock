@@ -512,10 +512,18 @@ void traffic_enforcement_tests(std::wstring_view target, std::wstring_view other
               static_cast<int>(wfp_lock::ExitCode::success),
         "managed standard account lists its own filters without --user");
     check(launch_status_probe(other, traffic_password, L"verify", target, allowed) ==
-              static_cast<int>(wfp_lock::ExitCode::precondition),
-        "another standard account cannot inspect the target policy");
+              static_cast<int>(wfp_lock::ExitCode::success),
+        "another standard account verifies the target policy");
+    check(launch_status_probe(other, traffic_password, L"list", target) ==
+              static_cast<int>(wfp_lock::ExitCode::success),
+        "another standard account lists the target policy");
+    check(launch_status_probe(other, traffic_password, L"verify", target, L"127.0.0.1:49153") ==
+              static_cast<int>(wfp_lock::ExitCode::verification),
+        "another standard account detects a policy mismatch");
     check(launch_mutation_probe(target, traffic_password) == EXIT_SUCCESS,
         "managed standard account cannot weaken the provider DACL through the WFP API");
+    check(launch_mutation_probe(other, traffic_password) == EXIT_SUCCESS,
+        "another standard account cannot weaken the provider DACL through the WFP API");
 
     Winsock winsock;
     check(winsock.available(), "start Winsock");
@@ -637,6 +645,12 @@ void traffic_enforcement_tests(std::wstring_view target, std::wstring_view other
         "blocked UDP listener received no target traffic");
     check(receiver_received(control_tcp_receiver), "control TCP listener received traffic");
     check(receiver_received(control_udp_receiver), "control UDP listener received traffic");
+
+    check(run_remove(target) == static_cast<int>(wfp_lock::ExitCode::success),
+        "remove the target policy after probing traffic");
+    check(launch_status_probe(other, traffic_password, L"list", target) ==
+              static_cast<int>(wfp_lock::ExitCode::success),
+        "another standard account can list after the final policy is removed");
 }
 
 } // namespace

@@ -31,9 +31,9 @@ constexpr GUID provider_key {
 constexpr GUID sublayer_key {
     0x42f667f1, 0x2945, 0x48bd, {0x81, 0x44, 0x0b, 0xd0, 0x21, 0xe6, 0x74, 0x31}
 };
-// Deliberately weak descriptor used to prove verify rejects a policy object
-// that grants a regular user access.
-constexpr wchar_t weaker_dacl_sddl[] = L"D:(A;;GA;;;SY)(A;;GA;;;BA)(A;;GR;;;WD)";
+// Deliberately weak descriptor used to prove verify rejects a regular user's
+// write access to a policy object.
+constexpr wchar_t weaker_dacl_sddl[] = L"D:(A;;GA;;;SY)(A;;GA;;;BA)(A;;GW;;;WD)";
 constexpr std::wstring_view first_port = L"49152";
 constexpr std::wstring_view replacement_port = L"49153";
 constexpr std::wstring_view second_port = L"49154";

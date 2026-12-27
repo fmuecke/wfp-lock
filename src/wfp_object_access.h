@@ -9,10 +9,8 @@
 namespace wfp_lock::detail
 {
 
-// WFP policy objects are administrative settings. P protects this DACL from
-// inherited engine ACEs. Each managed account receives a separate read-only
-// ACE at installation time; only SYSTEM and Administrators receive full
-// control.
+// P protects policy objects from inherited engine ACEs. Only SYSTEM and
+// Administrators receive full control.
 inline constexpr wchar_t administrative_wfp_object_dacl_sddl[] = L"D:P(A;;GA;;;SY)(A;;GA;;;BA)";
 
 bool same_access_control_descriptor(PSECURITY_DESCRIPTOR actual, PSECURITY_DESCRIPTOR expected);

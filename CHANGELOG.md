@@ -1,5 +1,14 @@
 # Changelog
 
+## [0.11.0] - 2026-12-27
+
+- Any local user can `list` and `verify` a policy provisioned by this release. Account SIDs
+  and allowed endpoints are readable by local users. Policy changes still require elevation.
+- `list` displays the Windows account name when available and falls back to the SID. If WFP
+  denies enumeration, the error explains how to provision read access.
+- To upgrade an existing policy, update any copy of `wfp-lock` used by startup verification,
+  then rerun `apply` from an elevated shell with the account's existing allow set.
+
 ## [0.10.0] - 2026-10-08
 
 - Changed (breaking): `apply` and `verify` take `--allow <endpoints>` instead of `--port <port>`.

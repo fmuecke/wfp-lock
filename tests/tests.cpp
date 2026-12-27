@@ -178,6 +178,11 @@ void current_user_list_tests()
         "list accepts an omitted user");
     check(implicit_result == explicit_result && implicit_output == output.str(),
         "list defaults to the current account and matches its explicit listing");
+    if (!implicit_output.empty())
+    {
+        check(implicit_output.find(std::wstring(user) + L":\n") != std::wstring::npos,
+            "list displays the resolved current account name");
+    }
 }
 
 // A deliberately invalid local-account name keeps these CLI checks out of WFP.
