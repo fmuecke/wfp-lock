@@ -6,8 +6,10 @@
 
 #include <array>
 #include <compare>
+#include <cstddef>
 #include <cstdint>
 #include <optional>
+#include <set>
 #include <string_view>
 
 namespace wfp_lock::detail
@@ -23,6 +25,9 @@ struct Endpoint
 
     auto operator<=>(const Endpoint&) const = default;
 };
+
+using AllowSet = std::set<Endpoint>;
+inline constexpr std::size_t max_allow_entries = 32;
 
 // Parses <ipv4>:<port> or [<ipv6>]:<port>. Rejects hostnames, zone IDs,
 // IPv4-mapped IPv6, unspecified, multicast, and broadcast addresses, and

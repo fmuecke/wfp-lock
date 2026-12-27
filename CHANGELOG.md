@@ -8,6 +8,7 @@
   denies enumeration, the error explains how to provision read access.
 - To upgrade an existing policy, update any copy of `wfp-lock` used by startup verification,
   then rerun `apply` from an elevated shell with the account's existing allow set.
+- Internal: split main code files following domain responsibilities
 
 ## [0.10.0] - 2026-10-08
 

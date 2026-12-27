@@ -46,7 +46,18 @@ configure_file(
 #)
 
 add_library(wfp-lock_lib STATIC
+    src/account.cpp
+    src/endpoint.cpp
+    src/error.cpp
+    src/list.cpp
+    src/policy.cpp
+    src/wfp_container_access.cpp
+    src/wfp_engine.cpp
+    src/wfp_filters.cpp
+    src/wfp_infrastructure.cpp
     src/wfp_lock.cpp
+    src/wfp_object_access.cpp
+    src/wfp_rules.cpp
 )
 target_include_directories(wfp-lock_lib PUBLIC src)
 target_compile_features(wfp-lock_lib PUBLIC cxx_std_23)

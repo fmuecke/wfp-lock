@@ -5,7 +5,10 @@
 #include "endpoint.h"
 #include "wfp_object_access.h"
 #include "wfp_lock.h"
+#include "wfp_rules.h"
 
+#include <algorithm>
+#include <array>
 #include <cstdlib>
 #include <cwchar>
 #include <iostream>
@@ -14,6 +17,9 @@
 #include <sddl.h>
 #include <string>
 #include <string_view>
+
+#include <fwpmu.h>
+#include <winsock2.h>
 
 namespace
 {
@@ -253,6 +259,50 @@ void endpoint_parsing_tests()
         "embedded NUL is rejected");
 }
 
+void policy_rule_tests()
+{
+    using wfp_lock::detail::build_rules;
+    using wfp_lock::detail::Endpoint;
+    using wfp_lock::detail::Rule;
+
+    const auto blocks = build_rules({});
+    check(blocks.size() == 4, "an empty allow set generates four blocks");
+    for (const GUID* layer : {&FWPM_LAYER_ALE_AUTH_CONNECT_V4, &FWPM_LAYER_ALE_AUTH_CONNECT_V6})
+    {
+        for (const auto protocol : {IPPROTO_TCP, IPPROTO_UDP})
+        {
+            check(std::ranges::count_if(blocks,
+                      [&](const Rule& rule)
+                      {
+                          return IsEqualGUID(*rule.layer, *layer) && rule.protocol == protocol &&
+                                 rule.action == FWP_ACTION_BLOCK && !rule.destination;
+                      }) == 1,
+                "each connect layer blocks TCP and UDP to every destination");
+        }
+    }
+
+    const Endpoint v4 {0x0a010203u, std::nullopt, 5432};
+    const Endpoint v6 = wfp_lock::detail::parse_endpoint(L"[2001:db8::1]:443").value();
+    const auto rules = build_rules({v4, v6, v4});
+    check(rules.size() == 7, "duplicate destinations add no filters");
+    const auto permits = [&](const GUID& layer, const Endpoint& target)
+    {
+        return std::ranges::count_if(rules,
+            [&](const Rule& rule)
+            {
+                return IsEqualGUID(*rule.layer, layer) && rule.action == FWP_ACTION_PERMIT &&
+                       rule.protocol == IPPROTO_TCP && rule.destination == target &&
+                       std::ranges::all_of(
+                           blocks, [&](const Rule& block) { return rule.weight > block.weight; });
+            });
+    };
+    const std::array<UINT8, 16> mapped {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0xff, 0xff, 10, 1, 2, 3};
+    check(permits(FWPM_LAYER_ALE_AUTH_CONNECT_V4, v4) == 1, "IPv4 TCP permit outranks blocks");
+    check(permits(FWPM_LAYER_ALE_AUTH_CONNECT_V6, {std::nullopt, mapped, v4.port}) == 1,
+        "dual-stack TCP permit preserves the IPv4 address and port");
+    check(permits(FWPM_LAYER_ALE_AUTH_CONNECT_V6, v6) == 1, "IPv6 TCP permit outranks blocks");
+}
+
 PSECURITY_DESCRIPTOR descriptor_from_sddl(PCWSTR sddl)
 {
     PSECURITY_DESCRIPTOR descriptor {};
@@ -314,6 +364,7 @@ int main()
     current_user_list_tests();
     endpoint_parsing_tests();
     endpoint_limit_tests();
+    policy_rule_tests();
     wfp_object_access_control_tests();
     if (failures != 0)
     {
